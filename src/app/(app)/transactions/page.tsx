@@ -1,16 +1,16 @@
 import { Suspense } from "react";
-import Link from "next/link";
 import { io } from "next/cache";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { getMonthTransactions } from "@/lib/data";
+import { getTransactions } from "@/lib/data";
 import {
-  currentMonth,
   formatDate,
   formatMoney,
-  formatMonth,
-  shiftMonth,
+  periodRange,
+  todayStr,
+  type Period,
+  PERIODS,
 } from "@/lib/format";
 import { categoryIcon } from "@/lib/icons";
+import { PeriodNav } from "@/components/period-nav";
 import { DeleteTransactionButton } from "@/components/delete-transaction-button";
 
 export default function TransactionsPage({
@@ -31,16 +31,19 @@ async function TransactionList({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const raw = params.month;
-  let month: string;
-  if (typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw)) {
-    month = raw;
+  const period: Period = PERIODS.some((p) => p.value === params.period)
+    ? (params.period as Period)
+    : "month";
+  let at: string;
+  if (typeof params.at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.at)) {
+    at = params.at;
   } else {
     await io();
-    month = currentMonth();
+    at = todayStr();
   }
 
-  const txs = await getMonthTransactions(month);
+  const { start, end } = periodRange(period, at);
+  const txs = await getTransactions(start, end);
 
   const byDay = new Map<string, typeof txs>();
   for (const t of txs) {
@@ -51,27 +54,11 @@ async function TransactionList({
 
   return (
     <div className="px-4 pt-6">
-      <header className="flex items-center justify-between">
-        <Link
-          href={`/transactions?month=${shiftMonth(month, -1)}`}
-          className="rounded-full p-2 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          aria-label="Previous month"
-        >
-          <ChevronLeft className="size-5" />
-        </Link>
-        <h1 className="text-lg font-semibold">{formatMonth(month)}</h1>
-        <Link
-          href={`/transactions?month=${shiftMonth(month, 1)}`}
-          className="rounded-full p-2 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          aria-label="Next month"
-        >
-          <ChevronRight className="size-5" />
-        </Link>
-      </header>
+      <PeriodNav period={period} at={at} basePath="/transactions" />
 
       {txs.length === 0 && (
         <p className="mt-10 text-center text-sm text-zinc-400">
-          No transactions this month.
+          No transactions in this period.
         </p>
       )}
 

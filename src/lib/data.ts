@@ -2,7 +2,6 @@ import "server-only";
 import { and, desc, eq, gte, lt } from "drizzle-orm";
 import { db } from "@/db";
 import { accounts, categories, transactions } from "@/db/schema";
-import { shiftMonth } from "./format";
 
 export type TransactionWithCategory = {
   id: string;
@@ -17,8 +16,9 @@ export type TransactionWithCategory = {
   categoryColor: string | null;
 };
 
-export async function getMonthTransactions(
-  month: string,
+export async function getTransactions(
+  start: string,
+  endExclusive: string,
 ): Promise<TransactionWithCategory[]> {
   const rows = await db
     .select({
@@ -37,8 +37,8 @@ export async function getMonthTransactions(
     .leftJoin(categories, eq(transactions.categoryId, categories.id))
     .where(
       and(
-        gte(transactions.date, `${month}-01`),
-        lt(transactions.date, `${shiftMonth(month, 1)}-01`),
+        gte(transactions.date, start),
+        lt(transactions.date, endExclusive),
       ),
     )
     .orderBy(desc(transactions.date), desc(transactions.createdAt));

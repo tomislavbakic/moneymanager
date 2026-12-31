@@ -1,17 +1,18 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { io } from "next/cache";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { getMonthTransactions } from "@/lib/data";
+import { getTransactions } from "@/lib/data";
 import { getCurrentUser } from "@/lib/session";
 import {
-  currentMonth,
   formatDate,
   formatMoney,
-  formatMonth,
-  shiftMonth,
+  periodRange,
+  todayStr,
+  type Period,
+  PERIODS,
 } from "@/lib/format";
 import { categoryIcon } from "@/lib/icons";
+import { PeriodNav } from "@/components/period-nav";
 import { SeedDefaults } from "@/components/seed-defaults";
 
 export default function DashboardPage({
@@ -30,17 +31,20 @@ async function Dashboard({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const raw = params.month;
-  let month: string;
-  if (typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw)) {
-    month = raw;
+  const period: Period = PERIODS.some((p) => p.value === params.period)
+    ? (params.period as Period)
+    : "month";
+  let at: string;
+  if (typeof params.at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.at)) {
+    at = params.at;
   } else {
     await io();
-    month = currentMonth();
+    at = todayStr();
   }
 
+  const { start, end } = periodRange(period, at);
   const user = await getCurrentUser();
-  const txs = await getMonthTransactions(month);
+  const txs = await getTransactions(start, end);
 
   const expenses = txs
     .filter((t) => t.type === "expense")
@@ -72,23 +76,7 @@ async function Dashboard({
 
   return (
     <div className="px-4 pt-6">
-      <header className="flex items-center justify-between">
-        <Link
-          href={`/?month=${shiftMonth(month, -1)}`}
-          className="rounded-full p-2 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          aria-label="Previous month"
-        >
-          <ChevronLeft className="size-5" />
-        </Link>
-        <h1 className="text-lg font-semibold">{formatMonth(month)}</h1>
-        <Link
-          href={`/?month=${shiftMonth(month, 1)}`}
-          className="rounded-full p-2 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          aria-label="Next month"
-        >
-          <ChevronRight className="size-5" />
-        </Link>
-      </header>
+      <PeriodNav period={period} at={at} basePath="/" />
 
       <p className="mt-1 text-center text-xs text-zinc-400">
         Signed in as {user.name}
@@ -116,7 +104,7 @@ async function Dashboard({
       {txs.length === 0 && (
         <div className="mt-6 rounded-2xl bg-white p-6 text-center shadow-sm dark:bg-zinc-900">
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            No transactions this month.
+            No transactions in this period.
           </p>
           <SeedDefaults />
         </div>
@@ -169,7 +157,7 @@ async function Dashboard({
               Recent
             </h2>
             <Link
-              href={`/transactions?month=${month}`}
+              href={`/transactions?period=${period}&at=${at}`}
               className="text-xs font-medium text-emerald-600 hover:underline dark:text-emerald-400"
             >
               See all
