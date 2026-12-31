@@ -32,22 +32,25 @@ function androidColorToHex(value: number | null): string | null {
   return `#${hex.slice(2)}`; // drop alpha, keep RGB
 }
 
+const args = process.argv.slice(2).filter((a) => a !== "--dry-run");
+const DRY_RUN = process.argv.includes("--dry-run");
+
 loadEnv();
-if (!process.env.DATABASE_URL) {
+if (!DRY_RUN && !process.env.DATABASE_URL) {
   console.error("DATABASE_URL is not set. Fill it in .env.local first.");
   process.exit(1);
 }
 
-const dbPath = path.resolve(
-  process.argv[2] ?? path.join("backups", "MyFinance.db"),
-);
+const dbPath = path.resolve(args[0] ?? path.join("backups", "MyFinance.db"));
 if (!fs.existsSync(dbPath)) {
   console.error(`Backup file not found: ${dbPath}`);
   process.exit(1);
 }
 
 const sqlite = new Database(dbPath, { readonly: true });
-const db = drizzle(neon(process.env.DATABASE_URL), { schema });
+const db = drizzle(neon(process.env.DATABASE_URL ?? "postgresql://x:x@x/x"), {
+  schema,
+});
 
 type LegacyCategory = {
   uid: string;
@@ -78,6 +81,13 @@ async function main() {
 
   const accountIdByUid = new Map<string, string>();
   for (const a of legacyAccounts) {
+    if (DRY_RUN) {
+      accountIdByUid.set(a.uid, `dry-${a.uid}`);
+      console.log(
+        `  account: ${a.uid} -> "${a.title || "Main"}" ${a.currencyCode}`,
+      );
+      continue;
+    }
     await db
       .insert(schema.accounts)
       .values({
@@ -107,6 +117,11 @@ async function main() {
     const fallback = defaultByUid.get(c.uid);
     const type = c.type === "Income" ? "income" : "expense";
     const name = c.title || fallback?.name || c.uid;
+    if (DRY_RUN) {
+      categoryIdByUid.set(c.uid, `dry-${c.uid}`);
+      console.log(`  category: ${c.uid} -> "${name}" (${type})`);
+      continue;
+    }
     await db
       .insert(schema.categories)
       .values({
@@ -181,6 +196,10 @@ async function main() {
       : null;
     if (!categoryId) uncategorized++;
 
+    if (DRY_RUN) {
+      imported++;
+      continue;
+    }
     const res = await db
       .insert(schema.transactions)
       .values({
