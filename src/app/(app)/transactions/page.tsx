@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { io } from "next/cache";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { getMonthTransactions } from "@/lib/data";
 import {
@@ -31,8 +32,13 @@ async function TransactionList({
 }) {
   const params = await searchParams;
   const raw = params.month;
-  const month =
-    typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw) ? raw : currentMonth();
+  let month: string;
+  if (typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw)) {
+    month = raw;
+  } else {
+    await io();
+    month = currentMonth();
+  }
 
   const txs = await getMonthTransactions(month);
 

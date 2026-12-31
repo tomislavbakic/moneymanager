@@ -29,10 +29,13 @@ Installable as a PWA on your phone (open the site → "Add to Home Screen").
 
 ```bash
 npm run import:backup            # reads backups/MyFinance.db
+
+# Import another family member's backup into their own account:
+npx tsx scripts/import-backup.ts backups/ljubica/MyFinance.db --account-name "Ljubica"
 ```
 
-Imports accounts, categories, and ~946 transactions from the My Finances backup.
-Safe to re-run — `legacyUid` prevents duplicates.
+Imports accounts, categories, and transactions from My Finances backups.
+Safe to re-run — `legacyUid` + category name matching prevent duplicates.
 
 ### 4. Run
 

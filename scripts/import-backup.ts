@@ -2,10 +2,14 @@
  * Import a "My Finances" .mmbackup (SQLite) into Neon Postgres.
  *
  * Usage:
- *   npx tsx scripts/import-backup.ts [path-to-MyFinance.db]
+ *   npx tsx scripts/import-backup.ts [path-to-MyFinance.db] [--account-name "Ljubica"]
  *
  * Defaults to backups/MyFinance.db. Reads DATABASE_URL from .env.local.
- * Idempotent: legacyUid columns let you re-run without duplicates.
+ * Idempotent: legacyUid columns + name matching prevent duplicates.
+ *
+ * --account-name: put the backup's accounts under this name (e.g. the family
+ * member's name) instead of merging into an existing account by legacyUid.
+ * Categories always merge: first by legacyUid, then by name+type.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -32,8 +36,17 @@ function androidColorToHex(value: number | null): string | null {
   return `#${hex.slice(2)}`; // drop alpha, keep RGB
 }
 
-const args = process.argv.slice(2).filter((a) => a !== "--dry-run");
-const DRY_RUN = process.argv.includes("--dry-run");
+const rawArgs = process.argv.slice(2);
+const DRY_RUN = rawArgs.includes("--dry-run");
+const accountNameIdx = rawArgs.indexOf("--account-name");
+const accountName =
+  accountNameIdx >= 0 ? rawArgs[accountNameIdx + 1] : undefined;
+const args = rawArgs.filter(
+  (a, i) =>
+    a !== "--dry-run" &&
+    a !== "--account-name" &&
+    !(accountNameIdx >= 0 && i === accountNameIdx + 1),
+);
 
 loadEnv();
 if (!DRY_RUN && !process.env.DATABASE_URL) {
@@ -81,25 +94,43 @@ async function main() {
 
   const accountIdByUid = new Map<string, string>();
   for (const a of legacyAccounts) {
+    const name = accountName ?? a.title ?? "";
     if (DRY_RUN) {
       accountIdByUid.set(a.uid, `dry-${a.uid}`);
       console.log(
-        `  account: ${a.uid} -> "${a.title || "Main"}" ${a.currencyCode}`,
+        `  account: ${a.uid} -> "${name || "Main"}" ${a.currencyCode}`,
       );
       continue;
     }
-    await db
-      .insert(schema.accounts)
-      .values({
-        name: a.title || "Main",
-        currencyCode: a.currencyCode || "RSD",
-        position: a.position ?? 0,
-        legacyUid: a.uid,
-      })
-      .onConflictDoNothing({ target: schema.accounts.legacyUid });
-    const row = await db.query.accounts.findFirst({
-      where: (t, { eq }) => eq(t.legacyUid, a.uid),
-    });
+
+    // Resolve: named lookup when --account-name is given (separate account per
+    // family member), otherwise match the legacy uid of the first import.
+    let row = accountName
+      ? await db.query.accounts.findFirst({
+          where: (t, { ilike }) => ilike(t.name, accountName),
+        })
+      : await db.query.accounts.findFirst({
+          where: (t, { eq }) => eq(t.legacyUid, a.uid),
+        });
+
+    if (!row) {
+      await db
+        .insert(schema.accounts)
+        .values({
+          name: name || "Main",
+          currencyCode: a.currencyCode || "RSD",
+          position: a.position ?? 0,
+          legacyUid: accountName
+            ? `${accountName.toLowerCase()}:${a.uid}`
+            : a.uid,
+        })
+        .onConflictDoNothing({ target: schema.accounts.legacyUid });
+      row = await db.query.accounts.findFirst({
+        where: accountName
+          ? (t, { ilike }) => ilike(t.name, accountName)
+          : (t, { eq }) => eq(t.legacyUid, a.uid),
+      });
+    }
     if (row) accountIdByUid.set(a.uid, row.id);
   }
   console.log(`Accounts: ${accountIdByUid.size}`);
@@ -122,21 +153,42 @@ async function main() {
       console.log(`  category: ${c.uid} -> "${name}" (${type})`);
       continue;
     }
-    await db
-      .insert(schema.categories)
-      .values({
-        name,
-        type,
-        icon: c.icon || fallback?.icon || "other",
-        color: androidColorToHex(c.color) ?? fallback?.color ?? null,
-        position: c.position ?? 0,
-        legacyUid: c.uid,
-      })
-      .onConflictDoNothing({ target: schema.categories.legacyUid });
-    const row = await db.query.categories.findFirst({
+
+    // Merge order: same legacy uid (shared defaults & re-runs), then same
+    // name+type (same custom category named in two backups), else create.
+    let row = await db.query.categories.findFirst({
       where: (t, { eq }) => eq(t.legacyUid, c.uid),
     });
-    if (row) categoryIdByUid.set(c.uid, row.id);
+    let merged = "uid";
+    if (!row) {
+      row = await db.query.categories.findFirst({
+        where: (t, { and, eq, ilike }) =>
+          and(ilike(t.name, name), eq(t.type, type)),
+      });
+      merged = "name";
+    }
+    if (!row) {
+      await db
+        .insert(schema.categories)
+        .values({
+          name,
+          type,
+          icon: c.icon || fallback?.icon || "other",
+          color: androidColorToHex(c.color) ?? fallback?.color ?? null,
+          position: c.position ?? 0,
+          legacyUid: c.uid,
+        })
+        .onConflictDoNothing({ target: schema.categories.legacyUid });
+      row = await db.query.categories.findFirst({
+        where: (t, { eq }) => eq(t.legacyUid, c.uid),
+      });
+      merged = "new";
+    }
+    if (row) {
+      categoryIdByUid.set(c.uid, row.id);
+      if (merged === "name") console.log(`  merged "${name}" by name`);
+      if (merged === "new") console.log(`  created "${name}"`);
+    }
   }
   console.log(`Categories: ${categoryIdByUid.size}`);
 
@@ -155,7 +207,8 @@ async function main() {
     if (l.otherType === "Account") txAccount.set(l.entityUid, l.otherUid);
   }
 
-  const defaultAccountId = accountIdByUid.get("main") ?? null;
+  const defaultAccountId =
+    accountIdByUid.get("main") ?? [...accountIdByUid.values()][0] ?? null;
   if (!defaultAccountId) {
     console.error("No account found in backup.");
     process.exit(1);
